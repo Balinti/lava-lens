@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <title>Lava Lens - Free HTML5 Game</title>
+  <meta charset="UTF-8">
+  <meta name="description" content="Play Lava Lens - Survive rising magma by flipping between ceiling and floor as the screen zooms into tight passages.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="keywords" content="hyper-casual game, browser game, lava game, gravity flip, free online game">
+  <meta property="og:title" content="Lava Lens">
+  <meta property="og:description" content="Survive rising magma by flipping between ceiling and floor. Free browser game — no download needed.">
+  <meta property="og:url" content="https://balinti.github.io/lava-lens/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Lava Lens">
+  <meta name="twitter:description" content="Survive rising magma by flipping between ceiling and floor.">
+  <meta name="theme-color" content="#1a0a00">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0d0500;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      touch-action: none;
+    }
+    #wrap {
+      position: relative;
+      width: 100%;
+      max-width: 420px;
+      height: 100vh;
+      max-height: 750px;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+(function() {
+  'use strict';
+
+  // ─── Setup ────────────────────────────────────────────────────────────────
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const wrap = document.getElementById('wrap');
+
+  let W, H, DPR;
+  function resize() {
+    DPR = window.devicePixelRatio || 1;
+    const rect = wrap.getBoundingClientRect();
+    W = rect.width;
+    H = rect.height;
+    canvas.width  = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.scale(DPR, DPR);
+  }
+  resize();
+  window.addEventListener('resize', () => { resize(); });
+
+  // ─── URL params ───────────────────────────────────────────────────────────
+  const urlParams = new URLSearchParams(window.location.search);
+  const challengeTarget = parseInt(urlParams.get('challenge')) || 0;
+
+  // ─── Persistent state ─────────────────────────────────────────────────────
+  let bestScore = parseInt(localStorage.getItem('lavaLensBest') || '0');
+
+  // ─── Game constants ───────────────────────────────────────────────────────
+  const GRAVITY       = 900;
+  const PLAYER_RADIUS = 14;
+  const WALL_THICK    = 52;
+
+  // ─── Game state ───────────────────────────────────────────────────────────
+  let state = 'start'; // 'start' | 'playing' | 'gameover'
+  let player, walls, particles, lavaY, lavaRiseSpeed;
+  let score, hue, elapsed, flipCount;
+  let shakeFrames, shakeX, shakeY;
+  let wallTimer, wallInterval;
+  let gapSize;
+  let lastTime = 0;
+  let gameoverTimer = 0;
+
+  // Button rects (logical pixels)
+  let btnPlayAgain = { x: 0, y: 0, w: 0, h: 0 };
+  let btnShare     = { x: 0, y: 0, w: 0, h: 0 };
+
+  // ─── Init ─────────────────────────────────────────────────────────────────
+  function initGame() {
+    player = {
+      x: W * 0.25,
+      y: H * 0.5,
+      vy: 0,
+      radius: PLAYER_RADIUS,
+      onCeiling: false,
+      trail: []
+    };
+    walls = [];
+    particles = [];
+    lavaY = H + 40;
+    lavaRiseSpeed = 12;
+    score = 0;
+    hue = 0;
+    elapsed = 0;
+    flipCount = 0;
+    shakeFrames = 0;
+    shakeX = 0; shakeY = 0;
+    wallTimer = 0;
+    wallInterval = 1.4;
+    gapSize = H * 0.42;
+    gameoverTimer = 0;
+    spawnWall();
+  }
+
+  function spawnWall() {
+    const minCenter = H * 0.30;
+    const maxCenter = H * 0.70;
+    const center = minCenter + Math.random() * (maxCenter - minCenter);
+    const half = gapSize * 0.5;
+    walls.push({
+      x: W + WALL_THICK,
+      gapTop: center - half,
+      gapBottom: center + half,
+      passed: false,
+      spikes: generateSpikes(center - half, center + half)
+    });
+  }
+
+  function generateSpikes(gapTop, gapBottom) {
+    // Spikes on inner edges of top and bottom wall segments
+    const spikes = [];
+    // Top wall bottom edge (inner)
+    const topWallH = gapTop;
+    const topCount = 3 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < topCount; i++) {
+      const t = (i + 0.5 + (Math.random() - 0.5) * 0.6) / topCount;
+      spikes.push({
+        side: 'top',
+        relX: t,
+        len: 8 + Math.random() * 14
+      });
+    }
+    // Bottom wall top edge (inner)
+    const botCount = 3 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < botCount; i++) {
+      const t = (i + 0.5 + (Math.random() - 0.5) * 0.6) / botCount;
+      spikes.push({
+        side: 'bot',
+        relX: t,
+        len: 8 + Math.random() * 14
+      });
+    }
+    return spikes;
+  }
+
+  // ─── Difficulty ramp ──────────────────────────────────────────────────────
+  function updateDifficulty(dt) {
+    elapsed += dt;
+    const t = elapsed;
+
+    // Scroll speed
+    let scrollSpeed;
+    if      (t < 10)  scrollSpeed = 180;
+    else if (t < 30)  scrollSpeed = 180 + (t - 10) / 20 * 40;  // 180→220
+    else if (t < 60)  scrollSpeed = 220 + (t - 30) / 30 * 40;  // 220→260
+    else if (t < 90)  scrollSpeed = 260 + (t - 60) / 30 * 40;  // 260→300
+    else              scrollSpeed = Math.min(340, 300 + (t - 90) / 30 * 40);
+
+    // Speed burst every 20s after 30s
+    if (t > 30 && Math.sin(t * 0.3) > 0.92) scrollSpeed *= 1.15;
+
+    // Gap size
+    const minGap = H * 0.22;
+    const maxGap = H * 0.42;
+    if      (t < 10)  gapSize = maxGap;
+    else if (t < 60)  gapSize = maxGap - (t - 10) / 50 * (maxGap - minGap) * 0.7;
+    else if (t < 90)  gapSize = maxGap - 0.7 * (maxGap - minGap) - (t - 60) / 30 * (maxGap - minGap) * 0.2;
+    else              gapSize = Math.max(minGap, maxGap - (maxGap - minGap) * 0.95);
+
+    // Wall interval
+    if      (t < 10)  wallInterval = 1.4;
+    else if (t < 30)  wallInterval = 1.4 - (t - 10) / 20 * 0.3;
+    else if (t < 60)  wallInterval = 1.1 - (t - 30) / 30 * 0.2;
+    else if (t < 90)  wallInterval = 0.9 - (t - 60) / 30 * 0.15;
+    else              wallInterval = Math.max(0.65, 0.75 - (t - 90) / 60 * 0.1);
+
+    // Lava rise speed
+    if      (t < 10)  lavaRiseSpeed = 12;
+    else if (t < 30)  lavaRiseSpeed = 12 + (t - 10) / 20 * 10;
+    else if (t < 60)  lavaRiseSpeed = 22 + (t - 30) / 30 * 20;
+    else if (t < 90)  lavaRiseSpeed = 42 + (t - 60) / 30 * 25;
+    else              lavaRiseSpeed = Math.min(80, 67 + (t - 90) / 30 * 13);
+
+    // Hue cycle
+    hue = (hue + dt * 8) % 360;
+
+    return scrollSpeed;
+  }
+
+  // ─── Particle helpers ─────────────────────────────────────────────────────
+  function spawnFlipParticles(x, y, up) {
+    const dir = up ? -1 : 1;
+    for (let i = 0; i < 8; i++) {
+      const angle = (Math.PI * 0.5 * dir) + (Math.random() - 0.5) * Math.PI * 0.8;
+      const speed = 80 + Math.random() * 180;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0,
+        maxLife: 0.4 + Math.random() * 0.3,
+        color: `hsl(${20 + Math.random() * 40}, 100%, ${60 + Math.random() * 30}%)`,
+        size: 2 + Math.random() * 3
+      });
+    }
+  }
+
+  function spawnDeathParticles(x, y) {
+    for (let i = 0; i < 28; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 60 + Math.random() * 280;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0,
+        maxLife: 0.5 + Math.random() * 0.7,
+        color: `hsl(${10 + Math.random() * 50}, 100%, ${50 + Math.random() * 40}%)`,
+        size: 2 + Math.random() * 5
+      });
+    }
+  }
+
+  function spawnNearMissParticles(x, y) {
+    for (let i = 0; i < 5; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 40 + Math.random() * 100;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0,
+        maxLife: 0.25 + Math.random() * 0.2,
+        color: `hsl(50, 100%, 80%)`,
+        size: 1.5 + Math.random() * 2
+      });
+    }
+  }
+
+  // ─── Flip ─────────────────────────────────────────────────────────────────
+  function doFlip() {
+    if (state !== 'playing') return;
+    player.onCeiling = !player.onCeiling;
+    // Kick velocity toward destination wall
+    player.vy = player.onCeiling ? -320 : 320;
+    flipCount++;
+    spawnFlipParticles(player.x, player.y, player.onCeiling);
+  }
+
+  // ─── Collision ────────────────────────────────────────────────────────────
+  let nearMissCooldown = 0;
+
+  function checkCollisions() {
+    const px = player.x, py = player.y, pr = player.radius;
+
+    // Ceiling / floor (tunnel bounds — just top/bottom of screen treated as hard kill)
+    if (py - pr < 0) { triggerGameOver(); return; }
+
+    // Lava
+    if (py + pr > lavaY) { triggerGameOver(); return; }
+
+    // Walls
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const wx1 = w.x, wx2 = w.x + WALL_THICK;
+      if (px + pr < wx1 || px - pr > wx2) continue;
+
+      // In horizontal range — check vertical
+      if (py - pr < w.gapTop || py + pr > w.gapBottom) {
+        triggerGameOver(); return;
+      }
+
+      // Near-miss check
+      if (nearMissCooldown <= 0) {
+        const distTop = (py - pr) - w.gapTop;
+        const distBot = w.gapBottom - (py + pr);
+        if (distTop < 14 || distBot < 14) {
+          score += 2;
+          nearMissCooldown = 0.3;
+          spawnNearMissParticles(px, py);
+        }
+      }
+
+      // Score gate
+      if (!w.passed && wx2 < px - pr) {
+        w.passed = true;
+        score++;
+      }
+    }
+
+    // Score gates for walls that haven't been flagged yet
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (!w.passed && w.x + WALL_THICK < player.x - player.radius) {
+        w.passed = true;
+        score++;
+      }
+    }
+  }
+
+  function triggerGameOver() {
+    if (state === 'gameover') return;
+    state = 'gameover';
+    shakeFrames = 12;
+    spawnDeathParticles(player.x, player.y);
+    if (score > bestScore) {
+      bestScore = score;
+      localStorage.setItem('lavaLensBest', bestScore);
+    }
+    gameoverTimer = 0;
+  }
+
+  // ─── Update ───────────────────────────────────────────────────────────────
+  function update(dt) {
+    if (state !== 'playing') return;
+
+    nearMissCooldown -= dt;
+
+    const scrollSpeed = updateDifficulty(dt);
+
+    // Player physics
+    const gDir = player.onCeiling ? -1 : 1;
+    player.vy += gDir * GRAVITY * dt;
+    // Clamp velocity
+    player.vy = Math.max(-700, Math.min(700, player.vy));
+    player.y += player.vy * dt;
+
+    // Trail
+    player.trail.unshift({ x: player.x, y: player.y, age: 0 });
+    if (player.trail.length > 14) player.trail.pop();
+    for (const t of player.trail) t.age += dt;
+
+    // Walls
+    wallTimer += dt;
+    if (wallTimer >= wallInterval) {
+      wallTimer = 0;
+      spawnWall();
+    }
+    for (const w of walls) w.x -= scrollSpeed * dt;
+    // Remove off-screen
+    while (walls.length && walls[0].x + WALL_THICK < -20) walls.shift();
+
+    // Lava rises
+    lavaY -= lavaRiseSpeed * dt;
+
+    // Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 200 * dt; // gravity on particles
+      p.life += dt;
+      if (p.life >= p.maxLife) particles.splice(i, 1);
+    }
+
+    // Shake
+    if (shakeFrames > 0) {
+      shakeFrames--;
+      shakeX = (Math.random() - 0.5) * 16;
+      shakeY = (Math.random() - 0.5) * 16;
+    } else {
+      shakeX = 0; shakeY = 0;
+    }
+
+    checkCollisions();
+  }
+
+  function updateGameover(dt) {
+    gameoverTimer += dt;
+    // Keep particles alive
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 200 * dt;
+      p.life += dt;
+      if (p.life >= p.maxLife) particles.splice(i, 1);
+    }
+    if (shakeFrames > 0) {
+      shakeFrames--;
+      shakeX = (Math.random() - 0.5) * 16;
+      shakeY = (Math.random() - 0.5) * 16;
+    } else {
+      shakeX = 0; shakeY = 0;
+    }
+  }
+
+  // ─── Draw helpers ─────────────────────────────────────────────────────────
+  function drawBackground() {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0,   '#0a0300');
+    grad.addColorStop(0.5, '#1a0800');
+    grad.addColorStop(1,   '#2a0d00');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawWall(w) {
+    const wx = w.x, wt = WALL_THICK;
+    const gt = w.gapTop, gb = w.gapBottom;
+
+    // Top wall block
+    ctx.fillStyle = '#1e1008';
+    ctx.fillRect(wx, 0, wt, gt);
+
+    // Bottom wall block
+    ctx.fillStyle = '#1e1008';
+    ctx.fillRect(wx, gb, wt, H - gb);
+
+    // Inner edge highlights
+    const edgeGrad = ctx.createLinearGradient(wx, 0, wx + wt, 0);
+    edgeGrad.addColorStop(0, 'rgba(80,30,0,0.6)');
+    edgeGrad.addColorStop(0.3, 'rgba(120,50,0,0.3)');
+    edgeGrad.addColorStop(1, 'rgba(20,5,0,0.1)');
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(wx, 0, wt, gt);
+    ctx.fillRect(wx, gb, wt, H - gb);
+
+    // Draw spikes
+    ctx.fillStyle = '#3a1800';
+    for (const s of w.spikes) {
+      const sx = wx + s.relX * wt;
+      if (s.side === 'top') {
+        // Stalactite pointing down from top wall
+        ctx.beginPath();
+        ctx.moveTo(sx - 5, gt);
+        ctx.lineTo(sx, gt + s.len);
+        ctx.lineTo(sx + 5, gt);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        // Stalagmite pointing up from bottom wall
+        ctx.beginPath();
+        ctx.moveTo(sx - 5, gb);
+        ctx.lineTo(sx, gb - s.len);
+        ctx.lineTo(sx + 5, gb);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Lava glow on bottom wall top edge
+    const lavaGlow = ctx.createLinearGradient(0, gb, 0, gb + 20);
+    lavaGlow.addColorStop(0, `rgba(255,80,0,0.35)`);
+    lavaGlow.addColorStop(1, 'rgba(255,80,0,0)');
+    ctx.fillStyle = lavaGlow;
+    ctx.fillRect(wx, gb, wt, 20);
+
+    // Gap glow on top wall bottom edge
+    const ceilGlow = ctx.createLinearGradient(0, gt, 0, gt - 20);
+    ceilGlow.addColorStop(0, `rgba(200,60,0,0.2)`);
+    ceilGlow.addColorStop(1, 'rgba(200,60,0,0)');
+    ctx.fillStyle = ceilGlow;
+    ctx.fillRect(wx, gt - 20, wt, 20);
+  }
+
+  function drawLava(time) {
+    const ly = lavaY;
+    if (ly >= H) return;
+
+    // Lava body
+    const lavaGrad = ctx.createLinearGradient(0, ly, 0, H);
+    const lh = Math.max(0, H - ly);
+    lavaGrad.addColorStop(0,   `hsl(${(hue * 0.3 + 15) % 360}, 100%, 55%)`);
+    lavaGrad.addColorStop(0.15, '#e03000');
+    lavaGrad.addColorStop(0.4, '#b01500');
+    lavaGrad.addColorStop(1,   '#600000');
+    ctx.fillStyle = lavaGrad;
+
+    // Animated sine-wave surface
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(W, H);
+    ctx.lineTo(W, ly);
+
+    const steps = Math.ceil(W / 4);
+    for (let i = steps; i >= 0; i--) {
+      const sx = (i / steps) * W;
+      const wave1 = Math.sin(sx * 0.025 + time * 2.1) * 5;
+      const wave2 = Math.sin(sx * 0.014 - time * 1.4) * 4;
+      const wave3 = Math.sin(sx * 0.041 + time * 3.0) * 2.5;
+      const wave4 = Math.sin(sx * 0.008 + time * 0.9) * 7;
+      ctx.lineTo(sx, ly + wave1 + wave2 + wave3 + wave4);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // Bright hot top edge
+    ctx.beginPath();
+    ctx.moveTo(0, ly + 18);
+    for (let i = 0; i <= steps; i++) {
+      const sx = (i / steps) * W;
+      const wave1 = Math.sin(sx * 0.025 + time * 2.1) * 5;
+      const wave2 = Math.sin(sx * 0.014 - time * 1.4) * 4;
+      const wave3 = Math.sin(sx * 0.041 + time * 3.0) * 2.5;
+      const wave4 = Math.sin(sx * 0.008 + time * 0.9) * 7;
+      ctx.lineTo(sx, ly + wave1 + wave2 + wave3 + wave4);
+    }
+    ctx.lineTo(W, ly + 18);
+    ctx.closePath();
+    const topEdgeGrad = ctx.createLinearGradient(0, ly - 4, 0, ly + 18);
+    topEdgeGrad.addColorStop(0, 'rgba(255,200,60,0.9)');
+    topEdgeGrad.addColorStop(0.4, 'rgba(255,120,0,0.6)');
+    topEdgeGrad.addColorStop(1, 'rgba(255,60,0,0)');
+    ctx.fillStyle = topEdgeGrad;
+    ctx.fill();
+
+    // Hot spots / bubbles
+    const numSpots = 3;
+    for (let i = 0; i < numSpots; i++) {
+      const bx = ((time * 40 * (i + 1) * 0.37) % W);
+      const bWave = Math.sin(bx * 0.025 + time * 2.1) * 5 + Math.sin(bx * 0.014 - time * 1.4) * 4;
+      const by = ly + bWave - 2;
+      const brad = 4 + Math.sin(time * 2 + i * 2) * 2;
+      const hg = ctx.createRadialGradient(bx, by, 0, bx, by, brad * 2.5);
+      hg.addColorStop(0, 'rgba(255,240,100,0.95)');
+      hg.addColorStop(0.4, 'rgba(255,160,20,0.7)');
+      hg.addColorStop(1, 'rgba(255,60,0,0)');
+      ctx.fillStyle = hg;
+      ctx.beginPath();
+      ctx.arc(bx, by, brad * 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Lava glow above surface
+    const glowH = Math.min(60, lh * 0.3 + 20);
+    const glowGrad = ctx.createLinearGradient(0, ly - glowH, 0, ly);
+    glowGrad.addColorStop(0, 'rgba(255,60,0,0)');
+    glowGrad.addColorStop(1, 'rgba(255,80,0,0.18)');
+    ctx.fillStyle = glowGrad;
+    ctx.fillRect(0, ly - glowH, W, glowH);
+  }
+
+  function drawPlayer(time) {
+    const px = player.x, py = player.y, pr = player.radius;
+
+    // Trail
+    for (let i = 0; i < player.trail.length; i++) {
+      const t = player.trail[i];
+      const alpha = (1 - t.age / 0.4) * 0.5 * (1 - i / player.trail.length);
+      if (alpha <= 0) continue;
+      const r = pr * (1 - i / player.trail.length) * 0.7;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, Math.max(1, r), 0, Math.PI * 2);
+      ctx.fillStyle = `hsla(${20 + hue * 0.1}, 100%, 60%, ${alpha})`;
+      ctx.fill();
+    }
+
+    // Outer glow
+    const outerGlow = ctx.createRadialGradient(px, py, 0, px, py, pr * 2.8);
+    outerGlow.addColorStop(0,   `hsla(${30 + hue * 0.15}, 100%, 70%, 0.35)`);
+    outerGlow.addColorStop(0.5, `hsla(${20 + hue * 0.1}, 100%, 55%, 0.15)`);
+    outerGlow.addColorStop(1,   'rgba(255,80,0,0)');
+    ctx.fillStyle = outerGlow;
+    ctx.beginPath();
+    ctx.arc(px, py, pr * 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Main orb
+    const orbGrad = ctx.createRadialGradient(px - pr * 0.3, py - pr * 0.3, pr * 0.1, px, py, pr);
+    orbGrad.addColorStop(0,   `hsl(${40 + hue * 0.1}, 100%, 90%)`);
+    orbGrad.addColorStop(0.4, `hsl(${25 + hue * 0.15}, 100%, 65%)`);
+    orbGrad.addColorStop(1,   `hsl(${10 + hue * 0.1}, 100%, 40%)`);
+    ctx.fillStyle = orbGrad;
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Inner bright core
+    const coreGrad = ctx.createRadialGradient(px - pr * 0.25, py - pr * 0.25, 0, px, py, pr * 0.55);
+    coreGrad.addColorStop(0, 'rgba(255,255,220,0.95)');
+    coreGrad.addColorStop(1, 'rgba(255,200,80,0)');
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(px, py, pr * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      const alpha = 1 - p.life / p.maxLife;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawDangerVignette() {
+    const dist = lavaY - (player.y + player.radius);
+    if (dist >= 80) return;
+    const intensity = Math.pow(1 - dist / 80, 1.5) * 0.55;
+    const vg = ctx.createRadialGradient(W / 2, H, 0, W / 2, H * 0.5, H * 0.75);
+    vg.addColorStop(0,   `rgba(255,30,0,0)`);
+    vg.addColorStop(0.5, `rgba(255,20,0,${intensity * 0.3})`);
+    vg.addColorStop(1,   `rgba(220,10,0,${intensity})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawHUD() {
+    // Score
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.font = `bold ${Math.round(H * 0.055)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillText(score, W / 2 + 2, H * 0.03 + 2);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(score, W / 2, H * 0.03);
+
+    // Flip counter
+    ctx.textAlign = 'right';
+    ctx.font = `${Math.round(H * 0.032)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,180,80,0.7)';
+    ctx.fillText(`${flipCount} flips`, W - 14, H * 0.03);
+    ctx.restore();
+  }
+
+  function drawStartScreen() {
+    // Overlay
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(0, 0, W, H);
+
+    const cy = H * 0.42;
+
+    // Title glow
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Title shadow
+    ctx.font = `bold ${Math.round(H * 0.115)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,60,0,0.4)';
+    ctx.fillText('LAVA', W / 2 + 3, cy - H * 0.055 + 3);
+    ctx.fillText('LENS', W / 2 + 3, cy + H * 0.055 + 3);
+
+    // Title
+    const tg1 = ctx.createLinearGradient(0, cy - H * 0.1, 0, cy + H * 0.1);
+    tg1.addColorStop(0, '#ffcc44');
+    tg1.addColorStop(0.5, '#ff6600');
+    tg1.addColorStop(1, '#ff2200');
+    ctx.fillStyle = tg1;
+    ctx.fillText('LAVA', W / 2, cy - H * 0.055);
+    ctx.fillText('LENS', W / 2, cy + H * 0.055);
+
+    // Subtitle
+    ctx.font = `${Math.round(H * 0.035)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,200,100,0.85)';
+    ctx.fillText('Survive the rising magma', W / 2, cy + H * 0.135);
+
+    // Challenge banner
+    if (challengeTarget > 0) {
+      ctx.font = `bold ${Math.round(H * 0.038)}px 'Segoe UI', Arial, sans-serif`;
+      const cg = ctx.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
+      cg.addColorStop(0, '#ff6600');
+      cg.addColorStop(0.5, '#ffcc00');
+      cg.addColorStop(1, '#ff6600');
+      ctx.fillStyle = cg;
+      ctx.fillText(`🔥 Beat ${challengeTarget}!`, W / 2, cy + H * 0.195);
+    }
+
+    // Tap to start
+    const pulse = 0.75 + Math.abs(Math.sin(Date.now() * 0.002)) * 0.25;
+    ctx.globalAlpha = pulse;
+    ctx.font = `bold ${Math.round(H * 0.045)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = '#fff';
+    ctx.fillText('TAP TO START', W / 2, cy + H * 0.28);
+    ctx.globalAlpha = 1;
+
+    // Controls hint
+    ctx.font = `${Math.round(H * 0.027)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,180,80,0.6)';
+    ctx.fillText('Tap / Space to flip gravity', W / 2, cy + H * 0.34);
+
+    ctx.restore();
+  }
+
+  function drawGameoverScreen() {
+    if (gameoverTimer < 0.1) return;
+
+    const fade = Math.min(1, (gameoverTimer - 0.1) / 0.4);
+    ctx.fillStyle = `rgba(0,0,0,${0.72 * fade})`;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const cy = H * 0.18;
+
+    // GAME OVER
+    ctx.font = `bold ${Math.round(H * 0.075)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,60,0,0.5)';
+    ctx.fillText('GAME OVER', W / 2 + 2, cy + 2);
+    const goGrad = ctx.createLinearGradient(0, cy - 30, 0, cy + 30);
+    goGrad.addColorStop(0, '#ffcc44');
+    goGrad.addColorStop(1, '#ff3300');
+    ctx.fillStyle = goGrad;
+    ctx.fillText('GAME OVER', W / 2, cy);
+
+    // Score
+    ctx.font = `bold ${Math.round(H * 0.175)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,80,0,0.2)';
+    ctx.fillText(score, W / 2 + 3, H * 0.42 + 3);
+    const scoreGrad = ctx.createLinearGradient(0, H * 0.3, 0, H * 0.54);
+    scoreGrad.addColorStop(0, '#ffffff');
+    scoreGrad.addColorStop(0.4, '#ffdd88');
+    scoreGrad.addColorStop(1, '#ff8800');
+    ctx.fillStyle = scoreGrad;
+    ctx.fillText(score, W / 2, H * 0.42);
+
+    // Best score
+    ctx.font = `${Math.round(H * 0.038)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,180,80,0.85)';
+    ctx.fillText(`Best: ${bestScore}`, W / 2, H * 0.565);
+
+    // New best flash
+    if (score >= bestScore && score > 0) {
+      const nb = 0.6 + Math.abs(Math.sin(gameoverTimer * 4)) * 0.4;
+      ctx.globalAlpha = fade * nb;
+      ctx.font = `bold ${Math.round(H * 0.032)}px 'Segoe UI', Arial, sans-serif`;
+      ctx.fillStyle = '#ffdd00';
+      ctx.fillText('✦ NEW BEST! ✦', W / 2, H * 0.605);
+      ctx.globalAlpha = fade;
+    }
+
+    // Challenge beat
+    if (challengeTarget > 0 && score > challengeTarget) {
+      ctx.font = `bold ${Math.round(H * 0.032)}px 'Segoe UI', Arial, sans-serif`;
+      ctx.fillStyle = '#66ff88';
+      ctx.fillText(`You beat ${challengeTarget}! 🔥`, W / 2, H * 0.645);
+    }
+
+    // PLAY AGAIN button
+    const btnW = W * 0.72, btnH = Math.max(56, H * 0.082);
+    const btnX = (W - btnW) / 2, btnY = H * 0.675;
+    btnPlayAgain = { x: btnX, y: btnY, w: btnW, h: btnH };
+
+    const btnGrad = ctx.createLinearGradient(btnX, btnY, btnX, btnY + btnH);
+    btnGrad.addColorStop(0, '#ff6600');
+    btnGrad.addColorStop(1, '#cc2200');
+    ctx.fillStyle = btnGrad;
+    ctx.beginPath();
+    ctx.roundRect(btnX, btnY, btnW, btnH, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,200,100,0.6)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.font = `bold ${Math.round(H * 0.042)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = '#fff';
+    ctx.fillText('PLAY AGAIN', W / 2, btnY + btnH / 2);
+
+    // CHALLENGE button
+    const shareW = W * 0.72, shareH = Math.max(48, H * 0.07);
+    const shareX = (W - shareW) / 2, shareY = btnY + btnH + H * 0.02;
+    btnShare = { x: shareX, y: shareY, w: shareW, h: shareH };
+
+    ctx.fillStyle = 'rgba(255,255,255,0.1)';
+    ctx.beginPath();
+    ctx.roundRect(shareX, shareY, shareW, shareH, 12);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,180,80,0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.font = `bold ${Math.round(H * 0.034)}px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,200,120,0.95)';
+    ctx.fillText('CHALLENGE A FRIEND', W / 2, shareY + shareH / 2);
+
+    ctx.restore();
+  }
+
+  // ─── Main draw ────────────────────────────────────────────────────────────
+  function draw(time) {
+    ctx.save();
+    if (shakeFrames > 0) {
+      ctx.translate(shakeX, shakeY);
+    }
+
+    drawBackground();
+
+    for (const w of walls) drawWall(w);
+
+    drawLava(time);
+
+    if (state === 'playing' || state === 'gameover') {
+      drawDangerVignette();
+    }
+
+    if (state === 'playing') {
+      drawPlayer(time);
+    }
+
+    drawParticles();
+
+    if (state === 'playing') {
+      drawHUD();
+    }
+
+    ctx.restore();
+
+    if (state === 'start')    drawStartScreen();
+    if (state === 'gameover') drawGameoverScreen();
+  }
+
+  // ─── RAF loop ─────────────────────────────────────────────────────────────
+  function loop(ts) {
+    const dt = Math.min(0.05, (ts - lastTime) / 1000);
+    lastTime = ts;
+
+    const time = ts / 1000;
+
+    if (state === 'playing')   update(dt);
+    if (state === 'gameover')  updateGameover(dt);
+
+    draw(time);
+    requestAnimationFrame(loop);
+  }
+
+  // ─── Input ────────────────────────────────────────────────────────────────
+  function handleTap(ex, ey) {
+    if (state === 'start') {
+      initGame();
+      state = 'playing';
+      return;
+    }
+    if (state === 'gameover') {
+      // Check button hits
+      if (gameoverTimer < 0.3) return; // brief cooldown
+      const lx = ex, ly = ey;
+      if (lx >= btnPlayAgain.x && lx <= btnPlayAgain.x + btnPlayAgain.w &&
+          ly >= btnPlayAgain.y && ly <= btnPlayAgain.y + btnPlayAgain.h) {
+        initGame();
+        state = 'playing';
+        return;
+      }
+      if (lx >= btnShare.x && lx <= btnShare.x + btnShare.w &&
+          ly >= btnShare.y && ly <= btnShare.y + btnShare.h) {
+        doShare();
+        return;
+      }
+      // Tap anywhere else → retry
+      initGame();
+      state = 'playing';
+      return;
+    }
+    if (state === 'playing') {
+      doFlip();
+    }
+  }
+
+  function doShare() {
+    const url = `https://balinti.github.io/lava-lens/?challenge=${score}`;
+    const text = `I scored ${score} in Lava Lens! Can you beat it? ${url}`;
+    if (navigator.share) {
+      navigator.share({ title: 'Lava Lens', text, url }).catch(() => {});
+    } else {
+      const twUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
+      window.open(twUrl, '_blank', 'noopener');
+    }
+  }
+
+  // Touch
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const t = e.changedTouches[0];
+    const x = (t.clientX - rect.left) * (W / rect.width);
+    const y = (t.clientY - rect.top)  * (H / rect.height);
+    handleTap(x, y);
+  }, { passive: false });
+
+  // Mouse
+  canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (W / rect.width);
+    const y = (e.clientY - rect.top)  * (H / rect.height);
+    handleTap(x, y);
+  });
+
+  // Keyboard
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (state === 'start') { initGame(); state = 'playing'; return; }
+      if (state === 'playing') doFlip();
+      if (state === 'gameover' && gameoverTimer > 0.3) { initGame(); state = 'playing'; }
+    }
+  });
+
+  // ─── Boot ─────────────────────────────────────────────────────────────────
+  initGame();
+  // Reset to start after init (don't start game yet)
+  state = 'start';
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
